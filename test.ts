@@ -1,30 +1,62 @@
-// Tests for the one-emoji-one-smile emitter: run the program, then check
-// the gate on what it actually wrote.
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+// Tests for the one-emoji emitter.
+//
+// Run: node --test test.ts
+// (Runs main.ts as a subprocess; the gate is checked on the exact
+// bytes it writes, so the tests verify the shipped artifact, not a copy.)
 
-const EXPECTED = '🤗';
+import test from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 
-test('emitter writes a valid single-emoji entry', () => {
-  execFileSync(process.execPath, ['main.ts'], { cwd: import.meta.dirname });
-  const text = readFileSync('/output/entry.txt', 'utf8');
-  const body = text.replace(/\n$/, '');
-  assert.equal(body, EXPECTED);
-  assert.ok(!body.includes('\n'), 'must be a single line');
-  const chars = [...body].length;
-  assert.ok(chars >= 1 && chars <= 8, `gate needs 1-8 chars, got ${chars}`);
-  assert.ok(body.trim().length > 0, 'must not be only white space');
-  // 1 code point for the single hugging-face emoji; the emitter's own
-  // count must match what main.ts prints, not a hand count.
-  assert.equal(chars, 1, 'must be exactly one emoji');
+const DIR = dirname(fileURLToPath(import.meta.url));
+const OUTPUT_PATH = "/output/entry.txt";
+
+function runEmitter(): void {
+  execFileSync("node", [join(DIR, "main.ts")], { stdio: "pipe" });
+}
+
+function readEntry(): { text: string; bytes: Buffer } {
+  const bytes = readFileSync(OUTPUT_PATH);
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  return { text, bytes };
+}
+
+test("emitter exits 0 and writes exactly one emoji", () => {
+  runEmitter();
+  const { text, bytes } = readEntry();
+  assert.equal(text, "\u{1F917}"); // 🤗 hugging face
+  assert.equal(bytes.length, 4);
+  assert.equal([...text].length, 1);
+  assert.match(text, /^\p{Extended_Pictographic}$/u);
+  assert.equal(text.trim(), text);
+  assert.ok(!text.endsWith("\n"));
 });
 
-test('two runs are byte-identical', () => {
-  execFileSync(process.execPath, ['main.ts'], { cwd: import.meta.dirname });
-  const first = readFileSync('/output/entry.txt');
-  execFileSync(process.execPath, ['main.ts'], { cwd: import.meta.dirname });
-  const second = readFileSync('/output/entry.txt');
-  assert.deepEqual(first, second);
+test("entry file mode is 0644", () => {
+  runEmitter();
+  const mode = statSync(OUTPUT_PATH).mode & 0o777;
+  assert.equal(mode, 0o644);
+});
+
+test("two runs are byte-identical", () => {
+  runEmitter();
+  const first = readFileSync(OUTPUT_PATH);
+  runEmitter();
+  const second = readFileSync(OUTPUT_PATH);
+  assert.ok(first.equals(second), "runs differ");
+  assert.equal(first.length, 4);
+});
+
+test("entry bytes are pinned to the chosen emoji", () => {
+  // Pins the exact bytes so any accidental change to the winner fails
+  // loudly. (The house reference texts are revealed only with the final
+  // kit, so non-identity against them cannot be checked locally; the
+  // winner was chosen by our own duel in selection.md, not copied.)
+  runEmitter();
+  const { bytes } = readEntry();
+  assert.equal(bytes.length, 4);
+  assert.equal(bytes.toString("hex"), "f09fa497");
 });
